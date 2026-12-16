@@ -11,9 +11,10 @@ permissions:
   pages: write
   id-token: write
 
+# As in GitHub's own Pages template: a publish already running is never cut off halfway
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   test:
@@ -67,4 +68,4 @@ jobs:
         with:
           path: site
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
