@@ -1363,6 +1363,7 @@
     </div>
     <div id="lockDots" class="flex items-center gap-3 h-5"></div>
     <p id="lockError" class="text-xs font-bold text-rose-600 dark:text-rose-400 h-4"></p>
+    <p id="lockBioHint" class="hidden text-[11px] text-slate-500 dark:text-zinc-400">Tap the fingerprint to unlock, or type your PIN</p>
     <div class="grid grid-cols-3 gap-4 w-full max-w-[17rem]">
           <button type="button" onclick="lockKeyPress('1')" class="h-16 rounded-full bg-white dark:bg-[#161618] shadow-xs border border-black/[0.04] dark:border-white/[0.06] font-display text-2xl font-bold active:scale-95 transition-transform">1</button>
           <button type="button" onclick="lockKeyPress('2')" class="h-16 rounded-full bg-white dark:bg-[#161618] shadow-xs border border-black/[0.04] dark:border-white/[0.06] font-display text-2xl font-bold active:scale-95 transition-transform">2</button>
@@ -7148,7 +7149,7 @@
     }
 
     // ---- Diagnostics ----
-    const APP_VERSION = '2.3.0 · 16 Dec 2026';
+    const APP_VERSION = '2.3.2 · 16 Dec 2026';
     const DIAG_KEY = 'wealthflow_diag';
     let diagEvents = [];
     try {
@@ -7179,7 +7180,7 @@
       const chrome = (/Chrome\/[\d]+/.exec(ua) || [''])[0];
       const lines = [
         `Version: ${APP_VERSION}`,
-        `Running in: ${isAppsScriptEnv() ? 'Google Apps Script (Drive sync)' : getSyncConfig() ? `Installed app · ${window.matchMedia && matchMedia('(display-mode: standalone)').matches ? 'home screen' : 'browser tab'} (Drive sync via API)` : 'Browser only (no Drive sync)'}`,
+        `Running in: ${isAppsScriptEnv() ? 'Google Apps Script (Drive sync)' : getSyncConfig() ? `Installed app · ${isStandaloneApp() ? 'home screen' : 'browser tab'} (Drive sync via API)` : 'Browser only (no Drive sync)'}`,
         `Offline support: ${navigator.serviceWorker && navigator.serviceWorker.controller ? 'active' : 'not active'} · App lock: ${getLockCfg() ? (getLockCfg().credId ? 'PIN + fingerprint' : 'PIN') : 'off'}`,
         `Drive auto-sync: ${state.cloudAutoSync ? 'on' : 'off'}`,
         `Last Drive sync: ${state.lastCloudSyncAt ? new Date(state.lastCloudSyncAt).toLocaleString() : 'never'}`,
@@ -7582,6 +7583,15 @@
       ).join('');
     }
 
+    function isStandaloneApp() {
+      try {
+        return Boolean((window.matchMedia && (matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches)) ||
+          navigator.standalone);
+      } catch (e) {
+        return false;
+      }
+    }
+
     function showLockScreen() {
       const cfg = getLockCfg();
       if (!cfg) return;
@@ -7591,11 +7601,17 @@
       renderLockDots();
       document.getElementById('lockBioBtn').classList.toggle('invisible', !cfg.credId);
       document.getElementById('lockScreen').classList.remove('hidden');
-      if (cfg.credId) setTimeout(() => unlockWithBiometric(), 250);
+      // Fingerprint opens by itself only in the installed app. In a Chrome tab the system sheet would
+      // hide the page while Chrome checks whether it can install it, and Chrome would then offer only a
+      // shortcut. There the lock screen waits for a tap on the fingerprint button.
+      const hint = document.getElementById('lockBioHint');
+      if (hint) hint.classList.toggle('hidden', !cfg.credId || isStandaloneApp());
+      if (cfg.credId && isStandaloneApp()) setTimeout(() => unlockWithBiometric(), 250);
     }
 
     function hideLockScreen() {
       lockState.locked = false;
+      lockState.hiddenAt = 0;
       lockState.attempts = 0;
       lockState.entered = '';
       document.getElementById('lockScreen').classList.add('hidden');
@@ -7759,6 +7775,7 @@
     async function addBiometric() {
       const cfg = getLockCfg();
       if (!cfg) return;
+      lockState.systemPrompt = true;
       try {
         const cred = await navigator.credentials.create({
           publicKey: {
@@ -7777,6 +7794,8 @@
         showToast('Fingerprint unlock is on');
       } catch (e) {
         showToast('Fingerprint setup was cancelled or is not available');
+      } finally {
+        setTimeout(() => { lockState.systemPrompt = false; }, 1500);
       }
     }
 
@@ -7822,9 +7841,14 @@
         const cfg = getLockCfg();
         if (!cfg) return;
         if (document.visibilityState === 'hidden') {
-          lockState.hiddenAt = Date.now();
-        } else if (!lockState.locked && lockState.hiddenAt && Date.now() - lockState.hiddenAt >= cfg.lockAfter * 1000) {
-          showLockScreen();
+          // The fingerprint sheet hides the page too: that isn't leaving the app
+          lockState.hiddenAt = (lockState.bioBusy || lockState.systemPrompt) ? 0 : Date.now();
+        } else {
+          const hiddenAt = lockState.hiddenAt;
+          lockState.hiddenAt = 0;
+          if (!lockState.locked && hiddenAt && Date.now() - hiddenAt >= cfg.lockAfter * 1000) {
+            showLockScreen();
+          }
         }
       });
       document.addEventListener('keydown', e => {

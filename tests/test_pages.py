@@ -146,7 +146,48 @@ with sync_playwright() as p:
     check('fingerprint registered', bool(st(pg, "getLockCfg().credId")) and pg.inner_text('#lockBioState') == 'On')
     pg.keyboard.press('Escape'); pg.wait_for_timeout(400)
     pg.reload(); pg.wait_for_timeout(1500)
-    check('fingerprint unlocks automatically on open', not pg.is_visible('#lockScreen'))
+    check('in a Chrome tab the fingerprint waits for a tap (keeps Chrome install working)',
+          pg.is_visible('#lockScreen') and pg.is_visible('#lockBioHint') and not st(pg, "lockState.bioBusy"))
+    pg.click('#lockBioBtn'); pg.wait_for_timeout(800)
+    check('tapping the fingerprint button unlocks', not pg.is_visible('#lockScreen'))
+    # from here on: behave like the installed app (display-mode: standalone)
+    pg.add_init_script("""(() => { const orig = window.matchMedia.bind(window);
+      window.matchMedia = q => /display-mode: standalone/.test(q) ? { matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} } : orig(q); })()""")
+    pg.reload(); pg.wait_for_timeout(1500)
+    check('installed app: fingerprint unlocks automatically on open', not pg.is_visible('#lockScreen'))
+    check('diagnostics would report home screen', st(pg, "isStandaloneApp()"))
+    # Android: the fingerprint sheet hides the page while it's open. With "Immediately" that must not re-lock.
+    SIM = """() => {
+      if (window.__simVis) return;
+      window.__simVis = true;
+      let vis = 'visible';
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => vis });
+      const fire = v => { vis = v; document.dispatchEvent(new Event('visibilitychange')); };
+      for (const name of ['get', 'create']) {
+        const orig = navigator.credentials[name].bind(navigator.credentials);
+        navigator.credentials[name] = async (opts) => {
+          fire('hidden');
+          try { return await orig(opts); }
+          finally { setTimeout(() => fire('visible'), 120); }
+        };
+      }
+      window.__leaveApp = () => { fire('hidden'); setTimeout(() => fire('visible'), 50); };
+    }"""
+    pg.evaluate("setLockAfter(0)")
+    pg.add_init_script(f"document.addEventListener('DOMContentLoaded', {SIM})")
+    pg.reload(); pg.wait_for_timeout(1800)
+    check('Immediately + fingerprint: unlocks and stays unlocked', not pg.is_visible('#lockScreen'), st(pg, "lockState"))
+    pg.wait_for_timeout(800)
+    check('no re-lock loop after the fingerprint sheet closes', not pg.is_visible('#lockScreen'))
+    pg.evaluate("removeBiometric()")
+    pg.click('#settingsBtn'); pg.wait_for_timeout(300)
+    pg.click('#lockBioAddBtn'); pg.wait_for_timeout(1200)
+    check('setting up fingerprint with Immediately does not lock the app', bool(st(pg, "getLockCfg().credId")) and not pg.is_visible('#lockScreen'))
+    pg.keyboard.press('Escape'); pg.wait_for_timeout(1800)
+    pg.evaluate("__leaveApp()"); pg.wait_for_timeout(120)
+    check('really leaving the app still locks it (Immediately)', pg.is_visible('#lockScreen'))
+    pg.wait_for_timeout(1500)
+    check('fingerprint then unlocks it again', not pg.is_visible('#lockScreen'))
     # forgot PIN → reset device
     pg.evaluate("removeBiometric()"); pg.reload(); pg.wait_for_timeout(800)
     pg.click('#lockScreen button:has-text("Forgot PIN?")')
