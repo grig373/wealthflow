@@ -17,36 +17,51 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Pinned image: a new "latest" can't change the test machine without warning
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 24
       - run: npm install --no-audit --no-fund
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: pip install "playwright>=1.49"
-      - run: python -m playwright install --with-deps chromium
+      - run: pip install "playwright==1.63.0"
+      # The runner already has Google Chrome, so the tests use it and nothing is downloaded from
+      # Ubuntu's servers. Only if Chrome is missing does Playwright install its own (with 3 tries).
+      - name: Get a browser for the tests
+        run: |
+          if command -v google-chrome >/dev/null 2>&1; then
+            echo "CHROME_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
+            google-chrome --version
+          else
+            for i in 1 2 3; do
+              python -m playwright install --with-deps chromium && exit 0
+              echo "Browser install failed (try $i), retrying in 20 s"; sleep 20
+            done
+            exit 1
+          fi
       - name: Run the test suites
         run: python tests/run_all.py
       - name: Keep screenshots if something failed
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: test-screenshots
           path: tests/shots/
+          if-no-files-found: ignore
 
   deploy:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
