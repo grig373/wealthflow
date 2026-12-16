@@ -1,0 +1,22 @@
+{
+  "name": "WealthFlow",
+  "short_name": "WealthFlow",
+  "description": "Personal finance: accounts, spending, budgets and wealth over time",
+  "id": "./",
+  "start_url": "./?source=pwa",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F3F4F6",
+  "theme_color": "#F3F4F6",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "New expense", "short_name": "Expense", "url": "./?action=expense", "icons": [{ "src": "icons/shortcut-expense.png", "sizes": "96x96", "type": "image/png" }] },
+    { "name": "New income", "short_name": "Income", "url": "./?action=income", "icons": [{ "src": "icons/shortcut-income.png", "sizes": "96x96", "type": "image/png" }] },
+    { "name": "New transfer", "short_name": "Transfer", "url": "./?action=transfer", "icons": [{ "src": "icons/shortcut-transfer.png", "sizes": "96x96", "type": "image/png" }] }
+  ]
+}

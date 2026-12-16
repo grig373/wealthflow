@@ -1,0 +1,13 @@
+{
+  "name": "wealthflow",
+  "private": true,
+  "description": "WealthFlow personal finance app (GitHub Pages + Google Apps Script)",
+  "scripts": {
+    "build": "python3 tools/build.py",
+    "test": "python3 tests/run_all.py"
+  },
+  "devDependencies": {
+    "chart.js": "4.4.1",
+    "tailwindcss": "3.4.19"
+  }
+}
