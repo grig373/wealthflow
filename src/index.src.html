@@ -7176,7 +7176,7 @@
     }
 
     // ---- Diagnostics ----
-    const APP_VERSION = '2.3.2 · 16 Dec 2026';
+    const APP_VERSION = '2.3.4 · 16 Dec 2026';
     const DIAG_KEY = 'wealthflow_diag';
     let diagEvents = [];
     try {
@@ -7186,6 +7186,11 @@
     }
 
     function diagLog(type, msg) {
+      try {
+        // Another open copy may have logged meanwhile: start from the saved list
+        const saved = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]');
+        if (Array.isArray(saved)) diagEvents = saved;
+      } catch (e) {}
       diagEvents.push({ t: nowISO(), type, msg: String(msg).slice(0, 200) });
       diagEvents = diagEvents.slice(-30);
       try {
@@ -7218,7 +7223,7 @@
         `Device: ${[android, chrome].filter(Boolean).join(' · ') || ua.slice(0, 80)}`,
         `Screen: ${window.innerWidth}×${window.innerHeight} · text ${state.textScale}`
       ];
-      const events = diagEvents.slice().reverse().slice(0, 12)
+      const events = diagEvents.slice().reverse().slice(0, 20)
         .map(e => `${new Date(e.t).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} [${e.type}] ${e.msg}`);
       return { lines, events };
     }
@@ -7628,12 +7633,11 @@
       renderLockDots();
       document.getElementById('lockBioBtn').classList.toggle('invisible', !cfg.credId);
       document.getElementById('lockScreen').classList.remove('hidden');
-      // Fingerprint opens by itself only in the installed app. In a Chrome tab the system sheet would
-      // hide the page while Chrome checks whether it can install it, and Chrome would then offer only a
-      // shortcut. There the lock screen waits for a tap on the fingerprint button.
+      // The fingerprint sheet opens only when tapped. Opened by itself as the app starts or comes back,
+      // Android can return to the Chrome browser instead of the installed app (and in a Chrome tab it
+      // stops Chrome from offering "Install app").
       const hint = document.getElementById('lockBioHint');
-      if (hint) hint.classList.toggle('hidden', !cfg.credId || isStandaloneApp());
-      if (cfg.credId && isStandaloneApp()) setTimeout(() => unlockWithBiometric(), 250);
+      if (hint) hint.classList.toggle('hidden', !cfg.credId);
     }
 
     function hideLockScreen() {
@@ -7863,7 +7867,63 @@
       document.getElementById('lockBioState').textContent = cfg.credId ? 'On' : 'Off';
     }
 
+    function onStorageFromOtherCopy(e) {
+      if (e.key === LOCK_KEY) {
+        if (lockState.locked && !getLockCfg()) hideLockScreen();
+        return;
+      }
+      if (e.key !== STORAGE_KEY || !e.newValue) return;
+      let incoming;
+      try {
+        incoming = JSON.parse(e.newValue);
+      } catch (err) {
+        return;
+      }
+      if (!validateBackupPayload(incoming).valid) return;
+      if (incoming.isSampleData && !state.isSampleData) return;
+      const localSnap = buildDatabaseSnapshot();
+      const db = state.isSampleData ? incoming : mergeDatabases(localSnap, incoming).db;
+      if (dataSignature(db) === dataSignature(localSnap)) return;
+      // Only write back if this copy had something the other one lacked (so the two settle, no ping-pong)
+      const persist = dataSignature(db) !== dataSignature(incoming);
+      db.revision = Math.max(Number(state.cloudRevision) || 0, Number(incoming.revision) || 0);
+      applyDatabasePayload(db, persist, { skipCloud: true, preserveTimestamp: true, keepUi: true, keepRevision: false, skipRender: true });
+      renderAll();
+      diagLog('sync', 'Picked up changes from another open copy of the app');
+    }
+
+    // A copy that was asleep in the background missed the other copy's saves: catch up on return
+    function refreshFromSavedCopy() {
+      try {
+        onStorageFromOtherCopy({ key: STORAGE_KEY, newValue: localStorage.getItem(STORAGE_KEY) });
+      } catch (e) {}
+    }
+
+    function launchModeLabel() {
+      let from = 'direct';
+      try {
+        if (document.referrer) {
+          const r = new URL(document.referrer);
+          from = r.protocol === 'android-app:' ? `android app ${r.host.split('.').slice(-2).join('.')}` : r.host || r.protocol;
+        }
+      } catch (e) {}
+      return `${isStandaloneApp() ? 'installed app' : 'browser tab'} · ${location.pathname}${location.search} · from ${from}`;
+    }
+
     function initAppLock() {
+      window.addEventListener('storage', onStorageFromOtherCopy);
+      diagLog('launch', launchModeLabel());
+      window.addEventListener('pageshow', e => {
+        if (e.persisted) {
+          diagLog('launch', `restored from memory · ${launchModeLabel()}`);
+          refreshFromSavedCopy();
+        }
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        refreshFromSavedCopy();
+        if (!isStandaloneApp()) diagLog('resume', `browser tab brought back · opened ${new Date(performance.timeOrigin).toLocaleString()}`);
+      });
       document.addEventListener('visibilitychange', () => {
         const cfg = getLockCfg();
         if (!cfg) return;

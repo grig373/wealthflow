@@ -1,6 +1,6 @@
 /* WealthFlow service worker: opens the app instantly and offline.
    A new version installs in the background; the app then offers "Update". */
-const CACHE = 'wealthflow-2.3.2-b3c22f9a5c';
+const CACHE = 'wealthflow-2.3.4-cd258edda0';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 const OPTIONAL = ['https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'];
 const CDN_HOSTS = ['cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];

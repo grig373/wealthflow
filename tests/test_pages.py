@@ -154,7 +154,9 @@ with sync_playwright() as p:
     pg.add_init_script("""(() => { const orig = window.matchMedia.bind(window);
       window.matchMedia = q => /display-mode: standalone/.test(q) ? { matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} } : orig(q); })()""")
     pg.reload(); pg.wait_for_timeout(1500)
-    check('installed app: fingerprint unlocks automatically on open', not pg.is_visible('#lockScreen'))
+    check('installed app: fingerprint never opens by itself', pg.is_visible('#lockScreen') and pg.is_visible('#lockBioHint') and not st(pg, "lockState.bioBusy"))
+    pg.click('#lockBioBtn'); pg.wait_for_timeout(800)
+    check('installed app: tap fingerprint unlocks', not pg.is_visible('#lockScreen'))
     check('diagnostics would report home screen', st(pg, "isStandaloneApp()"))
     # Android: the fingerprint sheet hides the page while it's open. With "Immediately" that must not re-lock.
     SIM = """() => {
@@ -175,7 +177,8 @@ with sync_playwright() as p:
     }"""
     pg.evaluate("setLockAfter(0)")
     pg.add_init_script(f"document.addEventListener('DOMContentLoaded', {SIM})")
-    pg.reload(); pg.wait_for_timeout(1800)
+    pg.reload(); pg.wait_for_timeout(1000)
+    pg.click('#lockBioBtn'); pg.wait_for_timeout(800)
     check('Immediately + fingerprint: unlocks and stays unlocked', not pg.is_visible('#lockScreen'), st(pg, "lockState"))
     pg.wait_for_timeout(800)
     check('no re-lock loop after the fingerprint sheet closes', not pg.is_visible('#lockScreen'))
@@ -184,10 +187,38 @@ with sync_playwright() as p:
     pg.click('#lockBioAddBtn'); pg.wait_for_timeout(1200)
     check('setting up fingerprint with Immediately does not lock the app', bool(st(pg, "getLockCfg().credId")) and not pg.is_visible('#lockScreen'))
     pg.keyboard.press('Escape'); pg.wait_for_timeout(1800)
-    pg.evaluate("__leaveApp()"); pg.wait_for_timeout(120)
-    check('really leaving the app still locks it (Immediately)', pg.is_visible('#lockScreen'))
-    pg.wait_for_timeout(1500)
+    pg.evaluate("__leaveApp()"); pg.wait_for_timeout(1200)
+    check('really leaving the app still locks it (Immediately), no sheet by itself', pg.is_visible('#lockScreen') and not st(pg, "lockState.bioBusy"))
+    pg.click('#lockBioBtn'); pg.wait_for_timeout(1200)
     check('fingerprint then unlocks it again', not pg.is_visible('#lockScreen'))
+    # installed app + a Chrome tab open at the same time: each picks up the other's changes
+    pg2 = c.new_page(); setup(pg2)
+    pg2.goto(BASE); pg2.wait_for_timeout(1000)
+    pg2.click('#lockBioBtn'); pg2.wait_for_timeout(800)
+    n1 = st(pg, "state.transactions.length")
+    pg2.evaluate("state.transactions.push({ id: 'tx_other_copy', type: 'expense', amount: 7, date: todayISO(), category: 'Dining', note: 'From the other copy', accountId: state.accounts[0].id, fromAccountId: null, toAccountId: null, updatedAt: nowISO() }); saveDatabaseToStorage({}); renderAll();")
+    pg.wait_for_timeout(500)
+    check('other open copy picks up a new entry without reload', st(pg, "state.transactions.some(t => t.id === 'tx_other_copy')") and st(pg, "state.transactions.length") == n1 + 1)
+    pg.evaluate("state.transactions = state.transactions.filter(t => t.id !== 'tx_other_copy'); state.deleted.tx['tx_other_copy'] = nowISO(); saveDatabaseToStorage({}); renderAll();")
+    pg2.wait_for_timeout(500)
+    check('and a deletion travels back', not st(pg2, "state.transactions.some(t => t.id === 'tx_other_copy')"))
+    pg2.evaluate("lockState.hiddenAt = Date.now() - 999999; document.dispatchEvent(new Event('visibilitychange'))"); pg2.wait_for_timeout(200)
+    check('second copy locked', pg2.is_visible('#lockScreen'))
+    saved_lock = st(pg, "getLockCfg()")
+    pg.evaluate("saveLockCfg(null)"); pg2.wait_for_timeout(400)
+    check('turning the lock off in one copy unlocks the other', not pg2.is_visible('#lockScreen'))
+    pg.evaluate("cfg => saveLockCfg(cfg)", saved_lock)
+    pg2.close()
+    # a copy asleep in the background (no storage event) catches up when it comes back
+    pg.evaluate("""() => { const raw = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      raw.transactions.push({ id: 'tx_while_asleep', type: 'expense', amount: 3, date: todayISO(), category: 'Dining', note: 'Saved while asleep', accountId: raw.accounts[0].id, fromAccountId: null, toAccountId: null, updatedAt: new Date().toISOString() });
+      raw.lastSavedAt = new Date().toISOString();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(raw)); }""")
+    check('missed change not shown yet', not st(pg, "state.transactions.some(t => t.id === 'tx_while_asleep')"))
+    pg.evaluate("document.dispatchEvent(new Event('visibilitychange'))"); pg.wait_for_timeout(300)
+    check('coming back to the screen picks up the saved change', st(pg, "state.transactions.some(t => t.id === 'tx_while_asleep')"))
+    diag = "\n".join(st(pg, "buildDiagnosticsText().events"))
+    check('diagnostics record launches with mode', '[launch] installed app' in diag and '[launch] browser tab' in diag, diag[-600:])
     # forgot PIN → reset device
     pg.evaluate("removeBiometric()"); pg.reload(); pg.wait_for_timeout(800)
     pg.click('#lockScreen button:has-text("Forgot PIN?")')
