@@ -522,6 +522,15 @@
         </div>
       </div>
 
+      <!-- Why net worth changed: always adds up to the end value -->
+      <div class="rounded-[24px] bg-white dark:bg-[#161618] shadow-soft border border-black/[0.04] dark:border-white/[0.06] p-5 sm:p-6">
+        <div class="mb-2">
+          <h3 class="font-display font-bold text-sm">How net worth changed</h3>
+          <p class="text-[11px] text-slate-400 dark:text-zinc-500">From the start of the period to its end, step by step</p>
+        </div>
+        <div id="anReconcile"></div>
+      </div>
+
       <!-- Income vs Spending & Category Breakdown -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div class="rounded-[24px] bg-white dark:bg-[#161618] shadow-soft border border-black/[0.04] dark:border-white/[0.06] p-5 sm:p-6">
@@ -3024,8 +3033,10 @@
       }
 
       const wealthSeries = computeWealthSeries(buckets.map(b => b.endISO));
+      const reconciliation = buildNetWorthReconciliation(rangeStartISO, rangeEndISO);
 
       return {
+        reconciliation,
         buckets,
         labels: buckets.map(b => b.label),
         incomeSeries: buckets.map(b => Number(b.income.toFixed(2))),
@@ -3038,6 +3049,77 @@
         categoryTotals,
         customMetaText
       };
+    }
+
+    // Explains the whole change in net worth over a period, so it always adds up:
+    // start + income − spending + market/balance adjustments ± outside transfers = end
+    function buildNetWorthReconciliation(startISO, endISO) {
+      const beforeISO = addDaysISO(startISO, -1);
+      const w = computeWealthSeries([beforeISO, endISO]);
+      const start = w.total[0];
+      const end = w.total[1];
+      const startSplit = { banking: w.banking[0], investment: w.investment[0] };
+      const known = new Set(state.accounts.map(a => a.id));
+      const r = { startISO: beforeISO, endISO, start, end, startSplit, income: 0, spending: 0, market: 0, correction: 0,
+        outsideIn: 0, outsideOut: 0, untracked: 0, untrackedCount: 0, outsideCount: 0 };
+      for (const tx of state.transactions) {
+        if (!tx.date || tx.pending || tx.date < startISO || tx.date > endISO) continue;
+        const amt = Number(tx.amount) || 0;
+        if (tx.type === 'income' || tx.type === 'expense') {
+          const signed = tx.type === 'income' ? amt : -amt;
+          if (known.has(tx.accountId)) {
+            if (tx.type === 'income') r.income += amt;
+            else r.spending += amt;
+          } else {
+            r.untracked += signed; // counted in cash flow, but on no account that's in net worth
+            r.untrackedCount++;
+          }
+        } else if (tx.type === 'adjustment') {
+          if (!known.has(tx.accountId)) continue;
+          if (tx.category === 'Market value') r.market += amt;
+          else r.correction += amt;
+        } else if (tx.type === 'transfer') {
+          const inKnown = known.has(tx.toAccountId);
+          const outKnown = known.has(tx.fromAccountId);
+          if (inKnown && !outKnown) { r.outsideIn += amt; r.outsideCount++; }
+          if (outKnown && !inKnown) { r.outsideOut += amt; r.outsideCount++; }
+        }
+      }
+      for (const k of ['income', 'spending', 'market', 'correction', 'outsideIn', 'outsideOut', 'untracked']) r[k] = roundCents(r[k]);
+      r.cashflow = roundCents(r.income - r.spending + r.untracked);
+      const explained = roundCents(start + r.income - r.spending + r.market + r.correction + r.outsideIn - r.outsideOut);
+      r.other = roundCents(end - explained); // should be 0; shown if not, so nothing is ever hidden
+      return r;
+    }
+
+    function renderNetWorthReconciliation(r) {
+      const box = document.getElementById('anReconcile');
+      if (!box) return;
+      const fmtDate = iso => parseISODateLocal(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+      const signed = v => `${v >= 0 ? '+' : '−'}${formatMoney(Math.abs(v))}`;
+      const row = (label, value, hint, strong) => `
+        <div class="flex items-start justify-between gap-3 py-2 ${strong ? '' : 'border-t border-black/[0.04] dark:border-white/[0.06]'}">
+          <div class="min-w-0">
+            <div class="text-xs ${strong ? 'font-bold' : 'font-semibold'}">${label}</div>
+            ${hint ? `<div class="text-[11px] text-slate-500 dark:text-zinc-400 leading-snug mt-0.5">${hint}</div>` : ''}
+          </div>
+          <div class="text-xs font-bold tabular-nums whitespace-nowrap ${strong ? '' : value < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}">${strong ? formatMoney(value) : signed(value)}</div>
+        </div>`;
+      const change = roundCents(r.end - r.start);
+      const parts = [
+        row(`Net worth at end of ${fmtDate(r.startISO)}`, r.start, '', true),
+        row('Net cash flow', r.cashflow, 'Income minus spending, as in the card above')
+      ];
+      if (r.untracked) parts.push(row('Entries on accounts no longer in the app', -r.untracked,
+        `${r.untrackedCount} ${r.untrackedCount === 1 ? 'entry counts' : 'entries count'} in cash flow but ${r.untrackedCount === 1 ? 'belongs' : 'belong'} to an account that was deleted, so ${r.untrackedCount === 1 ? 'it doesn\'t' : 'they don\'t'} change net worth`));
+      if (r.market) parts.push(row('Investment value changes', r.market, 'Market value updates (gains or losses), not cash'));
+      if (r.correction) parts.push(row('Balance corrections', r.correction, 'Adjustments made when a balance was set or reconciled'));
+      if (r.outsideIn || r.outsideOut) parts.push(row('Transfers with accounts outside WealthFlow', roundCents(r.outsideIn - r.outsideOut),
+        `${r.outsideCount} ${r.outsideCount === 1 ? 'transfer has' : 'transfers have'} one side that isn't an account here (e.g. from the Notion import): in ${formatMoney(r.outsideIn)}, out ${formatMoney(r.outsideOut)}`));
+      if (Math.abs(r.other) >= 0.01) parts.push(row('Other', r.other, 'Rounding'));
+      parts.push(`<div class="border-t-2 border-slate-200 dark:border-zinc-700 mt-1"></div>`);
+      parts.push(row(`Net worth on ${fmtDate(r.endISO)}`, r.end, `Change over the period: ${signed(change)}`, true));
+      box.innerHTML = parts.join('');
     }
 
     /*************************************************************************
@@ -3802,6 +3884,7 @@
       netEl.textContent = `${data.netCashflow >= 0 ? '+' : ''}${formatMoney(data.netCashflow)}`;
       netEl.className = `font-display font-extrabold text-lg sm:text-xl mt-1 tabular-nums ${data.netCashflow >= 0 ? 'text-slate-900 dark:text-zinc-100' : 'text-rose-600 dark:text-rose-400'}`;
       document.getElementById('anTransfers').textContent = formatMoney(data.totalTransfers);
+      renderNetWorthReconciliation(data.reconciliation);
 
       if (typeof Chart === 'undefined') return;
       const c = getChartColors();
@@ -3817,22 +3900,23 @@
       charts.analyticsWealth = new Chart(wealthCanvas, {
         type: 'line',
         data: {
-          labels: data.labels,
+          // First point = net worth just before the period starts, so the line covers the whole period
+          labels: ['Start', ...data.labels],
           datasets: [
             {
               label: 'Total Net Worth',
-              data: data.wealthSeries.total,
+              data: [data.reconciliation.start, ...data.wealthSeries.total],
               borderColor: '#0075EB',
               backgroundColor: wGrad,
               fill: true,
               tension: 0.34,
               borderWidth: 2.6,
-              pointRadius: data.labels.length > 20 ? 0 : 3,
+              pointRadius: data.labels.length + 1 > 20 ? 0 : 3,
               pointHoverRadius: 5
             },
             {
               label: 'Investments',
-              data: data.wealthSeries.investment,
+              data: [data.reconciliation.startSplit.investment, ...data.wealthSeries.investment],
               borderColor: '#10B981',
               fill: false,
               tension: 0.34,
@@ -3842,7 +3926,7 @@
             },
             {
               label: 'Banking',
-              data: data.wealthSeries.banking,
+              data: [data.reconciliation.startSplit.banking, ...data.wealthSeries.banking],
               borderColor: '#94A3B8',
               fill: false,
               tension: 0.34,
@@ -7176,7 +7260,7 @@
     }
 
     // ---- Diagnostics ----
-    const APP_VERSION = '2.3.4 · 16 Dec 2026';
+    const APP_VERSION = '2.4.0 · 16 Dec 2026';
     const DIAG_KEY = 'wealthflow_diag';
     let diagEvents = [];
     try {

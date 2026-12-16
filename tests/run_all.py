@@ -2,7 +2,7 @@
 import subprocess, sys, pathlib, re, time
 
 HERE = pathlib.Path(__file__).resolve().parent
-SUITES = ['test_core.py', 'test_edit.py', 'test_features.py', 'test_sync_and_tools.py', 'test_categories.py', 'test_pages.py']
+SUITES = ['test_core.py', 'test_edit.py', 'test_features.py', 'test_sync_and_tools.py', 'test_categories.py', 'test_analytics.py', 'test_pages.py']
 
 total_pass = total = 0
 failed = []
